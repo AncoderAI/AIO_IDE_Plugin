@@ -1,219 +1,97 @@
 'use strict'
 
 const assert = require('node:assert/strict')
-const { EventEmitter } = require('node:events')
 const test = require('node:test')
-const { setTimeout: delay } = require('node:timers/promises')
-const { PreviewGroupController, isSimpleTwoGroupLayout, sameSimpleLayout } = require('../src/preview-group')
+const { WorkbenchHost, renderWorkbenchHtml } = require('../src/workbench')
 
-const baseline = { orientation: 0, groups: [{ size: 1 }] }
-const expanded = { orientation: 0, groups: [{ size: 0.45 }, { size: 0.55 }] }
-
-function fixture() {
-  let currentLayout = structuredClone(baseline)
-  let activeEditor
+function setup(groups) {
   const actions = []
-  const editorListeners = new Set()
-  const windowListeners = new Set()
-  const hover = new EventEmitter()
-  hover.start = () => true
-  hover.dispose = () => { hover.disposed = true }
-  const messages = []
-  const vscode = {
-    commands: {
-      executeCommand: async (command) => {
-        if (command === 'vscode.getEditorLayout') return structuredClone(currentLayout)
-        actions.push(command)
-      },
+  const panel = { active: true, viewColumn: 1, reveal(column) { actions.push(['reveal', column]) } }
+  let notify
+  const tabs = {
+    all: groups,
+    onDidChangeTabGroups() { return { dispose() {} } },
+    onDidChangeTabs(listener) {
+      notify = listener
+      return { dispose() {} }
     },
+    async close(group) {
+      actions.push(['close', group.viewColumn])
+      tabs.all = tabs.all.filter(candidate => candidate !== group)
+    },
+  }
+  const writes = []
+  const host = new WorkbenchHost({
+    commands: { executeCommand: async command => {
+      if (command === 'vscode.getEditorLayout') return { orientation: 0 }
+      if (command === 'workbench.action.moveEditorToRightGroup') tabs.all.push({ viewColumn: 2, tabs: [] })
+      actions.push(command)
+    } },
+    ViewColumn: { Active: -1 },
+    Uri: { file: String },
     window: {
-      state: { focused: true },
-      visibleTextEditors: [],
-      get activeTextEditor() { return activeEditor },
-      onDidChangeActiveTextEditor: (listener) => {
-        editorListeners.add(listener)
-        return { dispose: () => editorListeners.delete(listener) }
-      },
-      onDidChangeWindowState: (listener) => {
-        windowListeners.add(listener)
-        return { dispose: () => windowListeners.delete(listener) }
-      },
+      tabGroups: tabs,
+      createOutputChannel: () => ({ appendLine() {}, dispose() {} }),
+      createWebviewPanel: (_type, _title, column) => { actions.push(['create', column]); return panel },
     },
-  }
-  const panel = {
-    active: true,
-    viewColumn: 2,
-    reveal() { actions.push('panel.reveal'); this.active = true },
-    webview: { postMessage: async (message) => { messages.push(message); return true } },
-    onDidChangeViewState: () => ({ dispose() {} }),
-  }
-  return {
-    vscode, panel, hover, actions, messages,
-    setLayout(layout) { currentLayout = structuredClone(layout) },
-    getLayout() { return currentLayout },
-    focusEditor(editor) {
-      activeEditor = editor
-      panel.active = !editor
-      for (const listener of editorListeners) listener(editor)
-    },
-    focusWindow(focused) {
-      vscode.window.state.focused = focused
-      for (const listener of windowListeners) listener({ focused })
-    },
-  }
+  }, { extensionPath: '.', globalState: { update: async (...args) => writes.push(args) } })
+  return { host, panel, tabs, actions, writes, notify: opened => notify({ opened }) }
 }
 
-async function managedController(setup) {
-  const controller = new PreviewGroupController(setup.vscode, {}, {
-    collapseDelayMs: 0,
-    hoverObserverFactory: () => setup.hover,
-  })
-  await controller.captureBaseline()
-  setup.setLayout(expanded)
-  assert.equal(await controller.attach(setup.panel), true)
-  return controller
-}
-
-test('preview starts collapsed and only the hover trigger restores it', async () => {
-  const setup = fixture()
-  const controller = await managedController(setup)
-  setup.hover.emit('state', 'inside')
-  await delay(15)
-  await controller.queue
-  assert.equal(controller.collapsed, true)
-  assert.equal(setup.actions.at(-1), 'workbench.action.toggleMaximizeEditorGroup')
-  assert.deepEqual(setup.messages.at(-1), { type: 'aio:file-preview-state', collapsed: true })
-
-  assert.equal(await controller.showFromTrigger(), true)
-  assert.equal(controller.collapsed, false)
-  assert.equal(setup.actions.at(-1), 'workbench.action.toggleMaximizeEditorGroup')
-  assert.deepEqual(setup.messages.at(-1), { type: 'aio:file-preview-state', collapsed: false })
-
-  setup.hover.emit('state', 'inactive')
-  await delay(10)
-  assert.equal(controller.collapsed, false, 'inactive native observer must keep the fallback preview open')
-  controller.aioPointerEntered()
-  await delay(10)
-  await controller.queue
-  assert.equal(controller.collapsed, true, 're-entering ordinary AIO content may collapse the preview')
-  await controller.close()
-  assert.equal(setup.hover.disposed, true)
+test('empty startup creates one AIO tab without opening an editor group or changing the sidebar', async () => {
+  const { host, actions } = setup([{ viewColumn: 1, tabs: [] }])
+  await host.createWorkbenchPanel('.')
+  assert.deepEqual(actions, [['create', 1]])
 })
 
-test('native preview hover keeps it open and leaving collapses it even while its editor is focused', async () => {
-  const setup = fixture()
-  const controller = await managedController(setup)
-  await delay(10)
-  await controller.queue
-  assert.equal(await controller.showFromTrigger(), true)
-  setup.hover.emit('state', 'inside')
-  await delay(10)
-  await controller.queue
-  assert.equal(controller.collapsed, false)
-
-  setup.focusEditor({ document: {} })
-  setup.hover.emit('state', 'outside')
-  await delay(10)
-  await controller.queue
-  assert.equal(controller.collapsed, true)
-  assert.equal(setup.panel.active, true)
-  assert.equal(setup.actions.at(-2), 'panel.reveal')
-
-  assert.equal(await controller.showFromTrigger(), true)
-  setup.focusWindow(false)
-  setup.hover.emit('state', 'outside')
-  await delay(10)
-  assert.equal(controller.collapsed, false)
-  await controller.close()
+test('startup reuses an empty pair left by older preview versions', async () => {
+  const { host, actions } = setup([{ viewColumn: 1, tabs: [] }, { viewColumn: 2, isActive: true, tabs: [] }])
+  await host.createWorkbenchPanel('.')
+  assert.deepEqual(actions, [['close', 1], ['create', 2]])
 })
 
-test('a user-created third group abandons management and close never merges it', async () => {
-  const setup = fixture()
-  const controller = await managedController(setup)
-  const third = { orientation: 0, groups: [{ size: 0.3 }, { size: 0.3 }, { size: 0.4 }] }
-  setup.setLayout(third)
-  await delay(30)
-  await controller.queue
-  assert.equal(controller.abandoned, true)
-  const actionCount = setup.actions.length
-  await controller.close()
-  assert.deepEqual(setup.getLayout(), third)
-  assert.equal(setup.actions.length, actionCount)
+test('existing single editor gets an AIO group on the right', async () => {
+  const { host, actions } = setup([{ viewColumn: 1, tabs: [{}] }])
+  await host.createWorkbenchPanel('.')
+  assert.deepEqual(actions, ['workbench.action.newGroupRight', ['create', -1], 'workbench.action.lockEditorGroup'])
 })
 
-test('attach accepts a cleaned two-group layout after a stale multi-group baseline and is idempotent', async () => {
-  const setup = fixture()
-  const controller = new PreviewGroupController(setup.vscode, {}, {
-    collapseDelayMs: 0,
-    hoverObserverFactory: () => setup.hover,
-  })
-  setup.setLayout({ orientation: 0, groups: [{}, {}, {}] })
-  await controller.captureBaseline()
-  setup.setLayout(expanded)
-  assert.equal(await controller.attach(setup.panel), true)
-  assert.equal(await controller.attach(setup.panel), true)
-  await delay(10)
-  await controller.queue
-  assert.equal(controller.collapsed, true)
-  await controller.close()
+test('multiple occupied groups are neither reoriented nor locked', async () => {
+  const { host, actions } = setup([{ viewColumn: 1, tabs: [{}] }, { viewColumn: 2, tabs: [{}] }])
+  await host.createWorkbenchPanel('.')
+  assert.deepEqual(actions, [['create', 2]])
 })
 
-test('focused editors do not reveal a collapsed preview', async () => {
-  const setup = fixture()
-  const controller = await managedController(setup)
-  await delay(30)
-  await controller.queue
-  assert.equal(controller.collapsed, true)
-  const editor = { document: {} }
-  setup.vscode.window.visibleTextEditors = [editor]
-  setup.focusEditor(editor)
-  await controller.queue
-  assert.equal(controller.collapsed, true)
-  assert.equal(setup.actions.at(-2), 'panel.reveal')
-  const toggles = setup.actions.filter((action) => action === 'workbench.action.toggleMaximizeEditorGroup').length
-  await controller.close()
-  assert.equal(setup.actions.filter((action) => action === 'workbench.action.toggleMaximizeEditorGroup').length, toggles)
+test('first file opened with AIO alone keeps its editor group on the left', async () => {
+  const group = { viewColumn: 1, tabs: [] }
+  const { host, panel, actions, notify } = setup([group])
+  host.panel = await host.createWorkbenchPanel('.')
+  const aio = { group, input: { viewType: 'mainThreadWebview-aio.workbench' } }
+  group.tabs.push(aio)
+  notify([aio])
+  assert.deepEqual(actions, [['create', 1]])
+  const file = { group, input: { uri: {} } }
+  group.tabs.push(file)
+  notify([file])
+  notify([file])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(host.panel, panel)
+  assert.deepEqual(actions, [['create', 1], ['reveal', 1], 'workbench.action.moveEditorToRightGroup',
+    'workbench.action.lockEditorGroup', 'workbench.action.focusFirstEditorGroup'])
 })
 
-test('layout classifier accepts only an unchanged simple horizontal pair', () => {
-  assert.equal(isSimpleTwoGroupLayout(expanded), true)
-  assert.equal(isSimpleTwoGroupLayout({ orientation: 1, groups: expanded.groups }), false)
-  assert.equal(isSimpleTwoGroupLayout({ orientation: 0, groups: [{ groups: [] }, {}] }), false)
-  assert.equal(sameSimpleLayout(expanded, { orientation: 0, groups: [{ size: 0.46 }, { size: 0.54 }] }), true)
-  assert.equal(sameSimpleLayout(expanded, { orientation: 0, groups: [{ size: 0.3 }, { size: 0.7 }] }), false)
-})
-
-test('Cursor resizes the preview without cycling maximize or stealing editor focus', async () => {
-  const setup = fixture()
-  setup.vscode.env = { appName: 'Cursor' }
-  const controller = await managedController(setup)
-  await delay(20)
-  await controller.queue
-  for (let index = 0; index < 10; index++) setup.focusEditor({ document: {} })
-  await controller.queue
-  assert.deepEqual(setup.actions, ['vscode.setEditorLayout'])
-  await controller.showFromTrigger()
-  controller.aioPointerEntered()
-  await delay(20)
-  await controller.queue
-  assert.deepEqual(setup.actions, Array(3).fill('vscode.setEditorLayout'))
-  await controller.close()
-})
-
-test('returning to the preview during the exit delay cancels collapse', async () => {
-  const setup = fixture()
-  const controller = await managedController(setup)
-  await delay(15)
-  await controller.showFromTrigger()
-  setup.hover.emit('state', 'inside')
-  controller.aioPointerEntered()
-  setup.hover.emit('state', 'inside')
-  await delay(15)
-  await controller.queue
-  assert.equal(controller.collapsed, false)
-  setup.hover.emit('state', 'outside')
-  await delay(15)
-  await controller.queue
-  assert.equal(controller.collapsed, true)
-  await controller.close()
+test('only valid visibility updates from the current panel are persisted', async () => {
+  const { host, panel, writes } = setup([])
+  host.panel = panel
+  host.service = {}
+  const send = (visible, sender = panel) => host.handleMessage({ type: 'aio:sidebar-visibility', visible }, sender)
+  await send('false')
+  await send(false, {})
+  await send(false)
+  await send(true)
+  assert.deepEqual(writes, [['workbench.sidebarVisible', false], ['workbench.sidebarVisible', true]])
+  const html = (value) => renderWorkbenchHtml('<head></head>', { cspSource: 'test' }, '/', '/bridge', undefined,
+    undefined, undefined, undefined, value)
+  assert.match(html(), /name="aio-sidebar-visible" content="true"/)
+  assert.match(html(false), /name="aio-sidebar-visible" content="false"/)
 })

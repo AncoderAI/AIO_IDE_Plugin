@@ -93,11 +93,6 @@ test('workbench renders and handles messages before project synchronization comp
       syncService: () => projectSync,
       detachService() {},
     },
-    previewGroupController: {
-      captureBaseline: async () => {},
-      close: async () => {},
-      dispose: async () => {},
-    },
     service: {
       resolveNodeRuntime: () => runtime,
       spawn: (executable, args, options) => {

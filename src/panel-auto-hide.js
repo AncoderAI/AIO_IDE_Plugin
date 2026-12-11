@@ -7,8 +7,8 @@
 
   const PROTECTED_REVEAL = '.composer, .coding-cli-composer, .terminal-drawer, .terminal-surface, .xterm'
   const PANEL_COPY = {
-    en: { left: 'Show sidebar', preview: 'File preview', showPreview: 'Show file preview' },
-    'zh-CN': { left: '显示左侧栏', preview: '文件预览', showPreview: '显示文件预览' },
+    en: { left: 'Show sidebar', hideLeft: 'Hide sidebar' },
+    'zh-CN': { left: '显示左侧栏', hideLeft: '收起左侧栏' },
   }
 
   function panelCopy(language) {
@@ -31,35 +31,23 @@
     let app
     let sidebar
     let inspector
-    let leftVisible = true
+    let leftVisible = document.querySelector('meta[name="aio-sidebar-visible"]')?.content !== 'false'
     let rightVisible = false
-    let leftInside = false
     let rightInside = false
     let pointerX = -1
     let pointerY = -1
-    let leftKeyboardInside = false
     let rightKeyboardInside = false
     let keyboardNavigation = false
-    let pointerInOrdinaryAio = false
     let interactionGeneration = 0
     let pendingFocusRestore
-    let introElapsed = false
-    let introTimer
     const wired = new WeakSet()
     const wiredToggles = new WeakSet()
     const mountRequested = new Set()
-    let sidebarWasMounted = false
-    let inspectorWasMounted = false
-    let pagePinned = false
-    let previewReady = false
 
     const updateLocalizedControls = () => {
       const copy = panelCopy(document.documentElement.lang)
-      leftToggle.setAttribute('aria-label', copy.left)
-      leftToggle.title = copy.left
-      previewEdge.textContent = copy.preview
-      previewEdge.setAttribute('aria-label', copy.showPreview)
-      previewEdge.title = copy.preview
+      leftToggle.setAttribute('aria-label', leftVisible ? copy.hideLeft : copy.left)
+      leftToggle.title = leftVisible ? copy.hideLeft : copy.left
     }
 
     const createLeftToggle = () => {
@@ -72,19 +60,13 @@
     const leftToggle = createLeftToggle()
     let rightToggle
     let internalToggleClick = false
-    const previewEdge = document.createElement('button')
-    previewEdge.type = 'button'
-    previewEdge.className = 'aio-file-preview-edge'
     updateLocalizedControls()
-    const requestFilePreview = () => root.dispatchEvent(new root.CustomEvent('aio:file-preview-request'))
-    let previewTimer
-    const cancelPreview = () => root.clearTimeout(previewTimer)
-    previewEdge.addEventListener('pointerenter', () => {
-      cancelPreview()
-      previewTimer = root.setTimeout(requestFilePreview, 200)
+    leftToggle.addEventListener('click', () => {
+      leftVisible = !leftVisible
+      updateLocalizedControls()
+      refresh()
+      root.dispatchEvent(new root.CustomEvent('aio:sidebar-visibility', { detail: leftVisible }))
     })
-    previewEdge.addEventListener('pointerleave', cancelPreview)
-    previewEdge.addEventListener('pointercancel', cancelPreview)
 
     const setPanel = (panel, visible) => {
       if (!panel) return
@@ -107,7 +89,7 @@
 
     const toolbarToggle = (side) => {
       if (!app) return
-      if (side === 'left') return app.querySelector('.title-toolbar__nav button:not(.aio-panel-toggle-left, .aio-file-preview-edge)')
+      if (side === 'left') return app.querySelector('.title-toolbar__nav button:not(.aio-panel-toggle-left)')
       const actions = app.querySelectorAll('.title-toolbar__actions button')
       return actions.length > 1 ? actions[1] : undefined
     }
@@ -143,112 +125,80 @@
       root.setTimeout(() => mountRequested.delete(side), 500)
     }
 
-    const show = (side) => {
-      const mounted = side === 'left' ? sidebar : inspector
-      if (!mounted) requestPanel(side)
-      const alreadyVisible = side === 'left' ? leftVisible : rightVisible
+    const showInspector = () => {
+      if (rightVisible && inspector) return
+      rightVisible = true
+      if (!inspector) requestPanel('right')
       const focused = document.activeElement
       const generation = interactionGeneration
-      if (side === 'left') leftVisible = true
-      else rightVisible = true
-      if (alreadyVisible && mounted) return
       refresh()
-      if (mounted) {
-        root.setTimeout(() => {
-          if (generation !== interactionGeneration) return
-          const panel = side === 'left' ? sidebar : inspector
-          if (!panel?.contains(document.activeElement) || document.activeElement === focused) return
-          if (focused && focused !== document.body && focused.isConnected && typeof focused.focus === 'function') {
-            if (document.hasFocus?.() !== false) focused.focus({ preventScroll: true })
-          } else {
-            document.activeElement.blur?.()
-          }
-        }, 0)
-      }
+      if (inspector) root.setTimeout(() => {
+        if (generation !== interactionGeneration || !inspector?.contains(document.activeElement)
+          || document.activeElement === focused) return
+        if (focused && focused !== document.body && focused.isConnected && typeof focused.focus === 'function') {
+          if (document.hasFocus?.() !== false) focused.focus({ preventScroll: true })
+        } else {
+          document.activeElement.blur?.()
+        }
+      }, 0)
     }
 
-    const hide = (side) => {
-      if (side === 'left') {
-        if (pagePinned || !introElapsed || leftInside || pointInside(sidebar) || leftKeyboardInside) return
-        leftVisible = false
-      } else {
-        if (rightInside || pointInside(inspector) || rightKeyboardInside) return
-        rightVisible = false
-      }
+    const hideInspector = () => {
+      if (!rightVisible || rightInside || pointInside(inspector) || rightKeyboardInside) return
+      rightVisible = false
       refresh()
     }
 
-    const wirePanel = (panel, side) => {
+    const wireInspector = (panel) => {
       if (!panel || wired.has(panel)) return
       wired.add(panel)
-      panel.addEventListener('pointerenter', () => {
-        if (side === 'left') leftInside = true
-        else rightInside = true
-        show(side)
-      })
+      panel.addEventListener('pointerenter', () => { rightInside = true; showInspector() })
       panel.addEventListener('pointerleave', (event) => {
-        if (event.relatedTarget === (side === 'left' ? leftToggle : rightToggle)) return
-        if (side === 'left') leftInside = false
-        else rightInside = false
-        root.setTimeout(() => hide(side), 0)
+        if (event.relatedTarget === rightToggle) return
+        rightInside = false
+        root.setTimeout(hideInspector, 0)
       })
-      panel.addEventListener('focusin', () => {
-        show(side)
-      })
+      panel.addEventListener('focusin', showInspector)
       panel.addEventListener('focusout', (event) => {
         if (panel.contains(event.relatedTarget)) return
-        if (side === 'left') leftKeyboardInside = false
-        else rightKeyboardInside = false
-        root.setTimeout(() => hide(side), 0)
+        rightKeyboardInside = false
+        root.setTimeout(hideInspector, 0)
       })
     }
 
-    const wireToggle = (button, side) => {
-      if (!button || wiredToggles.has(button)) return
+    const wireInspectorToggle = (button) => {
+      if (wiredToggles.has(button)) return
       wiredToggles.add(button)
-      button.addEventListener('pointerenter', () => {
-        if (side !== 'right' || button === rightToggle) show(side)
-      })
+      button.addEventListener('pointerenter', () => { if (button === rightToggle) showInspector() })
       button.addEventListener('focus', () => {
-        if (side === 'right' && button !== rightToggle) return
-        if (keyboardNavigation) {
-          if (side === 'left') leftKeyboardInside = true
-          else rightKeyboardInside = true
-        }
-        show(side)
+        if (button !== rightToggle) return
+        if (keyboardNavigation) rightKeyboardInside = true
+        showInspector()
       })
       button.addEventListener('click', (event) => {
-        if (side === 'right' && button !== rightToggle) return
-        if (internalToggleClick) return
+        if (button !== rightToggle || internalToggleClick) return
         event.preventDefault()
         event.stopImmediatePropagation()
-        show(side)
+        showInspector()
       }, true)
       button.addEventListener('pointerleave', () => {
         const generation = interactionGeneration
         root.setTimeout(() => {
-          if (!button.isConnected) return
-          if (side === 'right' && button !== rightToggle) return
-          const panel = side === 'left' ? sidebar : inspector
-          if (generation !== interactionGeneration || button.matches(':hover') || panel?.matches(':hover')) return
-          hide(side)
+          if (button !== rightToggle || !button.isConnected || generation !== interactionGeneration
+            || button.matches(':hover') || inspector?.matches(':hover')) return
+          hideInspector()
         }, 320)
       })
       button.addEventListener('blur', (event) => {
-        const panel = side === 'left' ? sidebar : inspector
-        if (panel?.contains(event.relatedTarget)) return
-        if (side === 'left') leftKeyboardInside = false
-        else rightKeyboardInside = false
-        root.setTimeout(() => hide(side), 0)
+        if (inspector?.contains(event.relatedTarget)) return
+        rightKeyboardInside = false
+        root.setTimeout(hideInspector, 0)
       })
     }
 
     const ensureToolbarToggles = () => {
       const nav = app?.querySelector('.title-toolbar__nav')
-      if (nav && (nav.firstElementChild !== previewEdge || previewEdge.nextElementSibling !== leftToggle)) {
-        nav.prepend(previewEdge, leftToggle)
-      }
-      wireToggle(leftToggle, 'left')
+      if (nav && nav.firstElementChild !== leftToggle) nav.prepend(leftToggle)
       const actions = app?.querySelectorAll('.title-toolbar__actions button')
       const candidate = actions && actions.length > 1 ? actions[1] : undefined
       const inspectorIcon = candidate?.querySelector('path[d*="15 3v18"]')
@@ -257,7 +207,7 @@
         if (rightToggle && rightToggle !== candidate) rightToggle.classList.remove('aio-panel-toggle-right')
         rightToggle = candidate
         rightToggle.classList.add('aio-panel-toggle-right')
-        wireToggle(rightToggle, 'right')
+        wireInspectorToggle(rightToggle)
       } else if (rightToggle) {
         rightToggle.classList.remove('aio-panel-toggle-right')
         rightToggle = undefined
@@ -269,84 +219,44 @@
       if (!app) return
       app.classList.add('aio-auto-hide-panels')
       ensureToolbarToggles()
-      if (!previewReady) {
-        previewReady = true
-        root.dispatchEvent(new root.CustomEvent('aio:file-preview-ready'))
-      }
+      app.classList.toggle('aio-sidebar-open', leftVisible)
       const workbench = app.querySelector(':scope > .workbench')
       if (workbench?.hasAttribute('inert')) workbench.removeAttribute('inert')
-      const nextSidebar = app.querySelector(':scope > .auto-hide-panel--sidebar, :scope > .sidebar')
+      sidebar = app.querySelector(':scope > .auto-hide-panel--sidebar, :scope > .sidebar')
       const nextInspector = app.querySelector('.auto-hide-panel--inspector, .inspector')
-      const nextPagePinned = Boolean(app.querySelector('.workbench-page'))
-      if (nextPagePinned) leftVisible = true
-      else if (pagePinned) {
-        if (introElapsed && !leftInside && !leftKeyboardInside) leftVisible = false
-      }
-      pagePinned = nextPagePinned
-      if (sidebarWasMounted && !nextSidebar && introElapsed) leftVisible = false
-      if (inspectorWasMounted && !nextInspector) rightVisible = false
-      sidebar = nextSidebar
+      if (inspector && !nextInspector) rightVisible = false
       inspector = nextInspector
-      if (sidebar) {
-        sidebarWasMounted = true
-        mountRequested.delete('left')
-      }
-      if (inspector) {
-        inspectorWasMounted = true
-        mountRequested.delete('right')
-      }
+      if (sidebar) mountRequested.delete('left')
+      if (inspector) mountRequested.delete('right')
       if (!sidebar && leftVisible) requestPanel('left')
-      wirePanel(sidebar, 'left')
-      wirePanel(inspector, 'right')
+      leftToggle.setAttribute('aria-expanded', String(leftVisible))
+      leftToggle.classList.toggle('is-active', leftVisible)
+      wireInspector(inspector)
       setPanel(sidebar, leftVisible)
       setPanel(inspector, rightVisible)
-      if (sidebar && !introTimer) {
-        introTimer = root.setTimeout(() => {
-          introElapsed = true
-          if (!leftInside && !sidebar?.matches(':hover') && !leftKeyboardInside) {
-            leftVisible = false
-            refresh()
-          }
-        }, 4000)
-      }
     }
 
     root.addEventListener('pointermove', (event) => {
       pointerX = event.clientX
       pointerY = event.clientY
-      const ordinaryAio = !event.target?.closest?.('.aio-file-preview-edge')
-      if (ordinaryAio !== pointerInOrdinaryAio) {
-        pointerInOrdinaryAio = ordinaryAio
-        if (ordinaryAio) root.dispatchEvent(new root.CustomEvent('aio:file-preview-aio-enter'))
-      }
-      leftInside = pointInside(sidebar)
       rightInside = pointInside(inspector)
       const protectedTarget = event.target?.closest?.(PROTECTED_REVEAL)
         || shouldSuppressEdgeReveal(document.elementsFromPoint?.(event.clientX, event.clientY))
-      if (protectedTarget) {
-        let changed = false
-        if (introElapsed && leftVisible && !leftInside) { leftVisible = false; changed = true }
-        if (rightVisible && !rightInside) { rightVisible = false; changed = true }
-        if (changed) refresh()
+      if (!rightVisible) return
+      if (protectedTarget && !rightInside) {
+        rightVisible = false
+        refresh()
         return
       }
-      if (leftVisible || rightVisible) {
-        root.setTimeout(() => {
-          leftInside = pointInside(sidebar)
-          rightInside = pointInside(inspector)
-          if (leftVisible && !leftInside && !leftToggle.matches(':hover')) hide('left')
-          if (rightVisible && !rightInside && !rightToggle?.matches(':hover')) hide('right')
-        }, 320)
-      }
+      root.setTimeout(() => {
+        rightInside = pointInside(inspector)
+        if (!rightToggle?.matches(':hover')) hideInspector()
+      }, 320)
     }, true)
-    root.addEventListener('dragover', (event) => {
-      if (event.clientX <= 7) show('left')
-    }, true)
+
     const leaveWorkbench = () => {
-      pointerInOrdinaryAio = false
-      leftInside = false
       rightInside = false
-      if (introElapsed) leftVisible = false
+      if (!rightVisible) return
       rightVisible = false
       refresh()
     }
@@ -390,14 +300,11 @@
     return () => {
       observer.disconnect()
       localeObserver.disconnect()
-      if (introTimer) root.clearTimeout(introTimer)
       leftToggle.remove()
       rightToggle?.classList.remove('aio-panel-toggle-right')
-      cancelPreview()
-      previewEdge.remove()
       sidebar?.classList.remove('aio-panel-hidden')
       inspector?.classList.remove('aio-panel-hidden')
-      app?.classList.remove('aio-auto-hide-panels')
+      app?.classList.remove('aio-auto-hide-panels', 'aio-sidebar-open')
       delete document.documentElement.dataset.aioAutoHidePanels
     }
   }

@@ -31,97 +31,36 @@ async function verifyPreviewGroup(window, frame, project) {
   const tab = window.locator('.tab').filter({ hasText: 'first.txt' }).first();
   await tab.waitFor({ state: 'attached' });
 
+  const initialGroups = await editorGroups(window);
   const initialWorkbench = await (await frame.frameElement()).boundingBox();
-  assert.ok(initialWorkbench);
-  const groupCount = (await editorGroups(window)).length;
-  await waitFor(async () => {
-    const fileBox = await editor.boundingBox();
-    return !fileBox || fileBox.width < 40;
-  }, 'file preview to start collapsed');
-  const expandedWorkbench = await (await frame.frameElement()).boundingBox();
-  assert.ok(expandedWorkbench && expandedWorkbench.width >= initialWorkbench.width, 'AIO did not start with the preview width released.');
-  assert.equal((await editorGroups(window)).length, groupCount, 'Collapsing preview must preserve editor group count.');
-  assert.equal(await tab.count(), 1, 'The open file tab was discarded while its group was collapsed.');
-  const previewEdge = frame.locator('.aio-file-preview-edge').first();
-  await previewEdge.waitFor({ state: 'visible' });
-  const sidebarButton = frame.locator('.aio-panel-toggle-left');
-  const assertButtonOrder = async () => {
-    await previewEdge.waitFor({ state: 'visible' });
-    await sidebarButton.waitFor({ state: 'visible' });
-    const previewButtonBox = await previewEdge.boundingBox();
-    const sidebarButtonBox = await sidebarButton.boundingBox();
-    assert.ok(previewButtonBox && sidebarButtonBox && previewButtonBox.x + previewButtonBox.width <= sidebarButtonBox.x + 1,
-      'File preview must appear to the left of the sidebar button.');
-  };
-  await assertButtonOrder();
-  assert.equal(await previewEdge.getAttribute('aria-keyshortcuts'), null);
-  await previewEdge.focus();
-  await new Promise(resolve => setTimeout(resolve, 250));
-  assert.ok(((await editor.boundingBox())?.width || 0) < 40, 'Keyboard focus must not reveal the file preview.');
-  await previewEdge.evaluate(element => element.click());
-  await new Promise(resolve => setTimeout(resolve, 250));
-  assert.ok(((await editor.boundingBox())?.width || 0) < 40, 'Programmatic click must not reveal the file preview.');
-  await previewEdge.dispatchEvent('pointerenter');
-  await previewEdge.dispatchEvent('pointerleave');
-  await new Promise(resolve => setTimeout(resolve, 300));
-  assert.ok(((await editor.boundingBox())?.width || 0) < 40, 'Passing over the button must not open the preview.');
-  await previewEdge.hover();
-  await waitFor(async () => ((await editor.boundingBox())?.width || 0) > 120, 'file preview button hover to restore the file group');
-  const restoredEditor = await editor.boundingBox();
-  const restoredWorkbench = await (await frame.frameElement()).boundingBox();
-  assert.ok(restoredEditor && restoredWorkbench && separated(restoredEditor, restoredWorkbench));
-  await assertButtonOrder();
-  const marker = 'AIO_PREVIEW_SAVED_73491';
+  const initialFile = await editor.boundingBox();
+  assert.ok(initialWorkbench && initialFile && separated(initialFile, initialWorkbench));
+  assert.ok(initialFile.x < initialWorkbench.x, 'AIO opened to the left of the file.');
+  assert.equal(await frame.getByRole('button', { name: /File preview|文件预览/i }).count(), 0);
+  await frame.locator('.title-toolbar__identity').hover();
+  await new Promise(resolve => setTimeout(resolve, 750));
+  assert.deepEqual(await editorGroups(window), initialGroups);
   await editor.click();
+  await waitFor(() => editor.evaluate(element => element.contains(document.activeElement)), 'file group focus');
+  const marker = 'AIO_PREVIEW_SAVED_73491';
   await window.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
   await window.keyboard.type(marker);
   await window.keyboard.press(process.platform === 'darwin' ? 'Meta+S' : 'Control+S');
   await waitFor(async () => (await fs.readFile(path.join(project, 'first.txt'), 'utf8').catch(() => '')).includes(marker), 'saved editor contents');
   const workbench = frame.locator('.workbench');
-  const workbenchBox = await workbench.boundingBox();
-  await workbench.hover({ position: { x: workbenchBox.width / 2, y: Math.min(80, workbenchBox.height / 2) } });
-  await waitFor(async () => ((await editor.boundingBox())?.width || 0) < restoredEditor.width * 0.7, 'saved preview group to collapse');
-  await assertButtonOrder();
-  await previewEdge.hover();
-  await waitFor(async () => (await editor.boundingBox())?.width > restoredEditor.width * 0.7, 'saved preview group restore');
-  assert.ok((await editor.locator('.view-lines').innerText()).includes(marker), 'Restored editor lost its saved model text.');
+  await workbench.hover();
+  await new Promise(resolve => setTimeout(resolve, 750));
+  assert.deepEqual(await editorGroups(window), initialGroups);
+  assert.equal(await tab.count(), 1);
 
-  await editor.click();
-  await workbench.hover({ position: { x: workbenchBox.width / 2, y: Math.min(80, workbenchBox.height / 2) } });
-  await waitFor(async () => ((await editor.boundingBox())?.width || 0) < restoredEditor.width * 0.7,
-    'focused file preview to collapse after pointer exit');
-
-  await previewEdge.hover();
-  await waitFor(async () => (await editor.boundingBox())?.width > restoredEditor.width * 0.7,
-    'file preview restore before adding a third group');
   await editor.click();
   await window.keyboard.press(process.platform === 'darwin' ? 'Meta+\\' : 'Control+\\');
-  await waitFor(async () => (await editorGroups(window)).length > groupCount, 'third editor group');
-  await new Promise(resolve => setTimeout(resolve, 700));
-  const complexBefore = await editorGroups(window);
-  await window.evaluate(() => { window.__aioComplexGroups = [...document.querySelectorAll('.editor-group-container')]; });
-  await workbench.click({ position: { x: workbenchBox.width / 2, y: Math.min(80, workbenchBox.height / 2) } });
-  await new Promise(resolve => setTimeout(resolve, 2500));
-  const complexAfter = await editorGroups(window);
-  assert.equal(complexAfter.length, complexBefore.length, 'Complex editor layout was regrouped.');
-  assert.equal(await window.evaluate(() => {
-    const current = [...document.querySelectorAll('.editor-group-container')];
-    return current.length === window.__aioComplexGroups.length
-      && current.every((group, index) => group === window.__aioComplexGroups[index]);
-  }), true, 'Complex editor group nodes or order changed.');
-  assert.ok(complexAfter.every((group, index) => index === 0 || group.x > complexAfter[index - 1].x),
-    'Complex editor groups no longer preserve their left-to-right order.');
-
-  return {
-    initiallyCollapsed: true,
-    hoverOnly: true,
-    releasedWidth: Math.round(expandedWorkbench.width - restoredWorkbench.width),
-    restored: true,
-    savedTextPreserved: true,
-    tabPreserved: true,
-    focusedExitCollapsed: true,
-    complexGroups: complexAfter.length,
-  };
+  await waitFor(async () => (await editorGroups(window)).length > initialGroups.length, 'third editor group');
+  const split = await editorGroups(window);
+  await workbench.hover();
+  await new Promise(resolve => setTimeout(resolve, 750));
+  assert.deepEqual(await editorGroups(window), split, 'AIO changed a user-created editor split.');
+  return { fileLeft: true, hoverStable: true, savedTextPreserved: true, complexGroups: split.length };
 }
 
 module.exports = { editorGroups, verifyPreviewGroup };

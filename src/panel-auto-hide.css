@@ -35,12 +35,16 @@ body:has(.app-shell) {
 
 .app-shell .conversation-column > .workbench-page {
   position: fixed;
-  inset: 52px 0 0 var(--aio-project-panel-width);
+  inset: 52px 0 0 0;
   grid-area: 1 / 1;
   width: auto;
   height: auto;
   min-width: 0;
   overflow: auto;
+}
+
+.app-shell.aio-sidebar-open .conversation-column > .workbench-page {
+  left: var(--aio-project-panel-width);
 }
 
 .app-shell.aio-auto-hide-panels > :is(.sidebar, .auto-hide-panel--sidebar),
@@ -127,29 +131,6 @@ body:has(.app-shell) {
   z-index: 90;
 }
 
-.aio-file-preview-edge {
-  position: relative;
-  z-index: 1;
-  flex: 0 0 auto;
-  min-width: 72px;
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
-  border-radius: 6px;
-  color: var(--foreground);
-  background: color-mix(in srgb, var(--canvas) 90%, transparent);
-  box-shadow: 0 4px 12px color-mix(in srgb, #000 18%, transparent);
-  font: inherit;
-  cursor: pointer;
-}
-
-.aio-file-preview-edge[hidden] { display: none; }
-.aio-file-preview-edge:hover,
-.aio-file-preview-edge:focus-visible {
-  border-color: var(--focus);
-  outline: 1px solid var(--focus);
-}
-
 .app-shell.aio-auto-hide-panels .panel-scrim {
   display: none !important;
   pointer-events: none !important;
@@ -195,3 +176,39 @@ body:has(.app-shell) {
 .aio-history-entries button:hover { background: var(--surface-hover); }
 .aio-history-entries button[hidden] { display: none; }
 .aio-history-results { min-width: 0; overflow-wrap: anywhere; }
+
+.runtime-card:has(> .aio-cli-setup) { flex-wrap: wrap; }
+.runtime-card > .aio-cli-setup {
+  flex: 1 0 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding-inline-start: min(44px, 6vw);
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.aio-cli-config { width: 100%; min-width: 0; }
+.aio-cli-config > summary { cursor: pointer; font-weight: 600; }
+.aio-cli-config__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 8px;
+  margin-block: 8px;
+}
+.aio-cli-config__fields > label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.aio-cli-config__fields input {
+  min-width: 0;
+  width: 100%;
+  padding: 6px;
+  border: 1px solid var(--vscode-input-border, #555);
+  border-radius: 4px;
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+}
+.aio-cli-config__fields > button { justify-self: start; align-self: end; }
+.aio-cli-config__preview code { display: block; overflow-wrap: anywhere; }
+.aio-cli-config__preview pre { white-space: pre-wrap; overflow-wrap: anywhere; }

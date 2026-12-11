@@ -49,6 +49,9 @@ const messages = {
     chooseAioProject: 'Select an AIO project folder',
     chooseCliExecutable: 'Select an AI CLI executable',
     windowsExecutable: 'Windows executable',
+    installCliBusy: 'Another CLI installation is in progress.',
+    installCliProgress: 'Installing the official {agent} CLI…',
+    saveCliBusy: 'A CLI configuration is already being saved.',
   },
   zh: {
     fullWorkbench: '完整工作台',
@@ -98,6 +101,9 @@ const messages = {
     chooseAioProject: '选择 AIO 项目目录',
     chooseCliExecutable: '选择 AI CLI 可执行文件',
     windowsExecutable: 'Windows 可执行文件',
+    installCliBusy: '已有 CLI 正在安装。',
+    installCliProgress: '正在安装官方 {agent} CLI…',
+    saveCliBusy: '正在保存另一项 CLI 配置。',
   },
 }
 

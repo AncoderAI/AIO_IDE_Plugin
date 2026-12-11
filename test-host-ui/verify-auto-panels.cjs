@@ -39,53 +39,12 @@ async function verifyAutoPanels(window, frame, app) {
   const inspectorTrigger = frame.locator('.aio-panel-toggle-right').first();
   const input = frame.locator('.composer textarea:not([disabled]), .coding-cli-composer textarea:not([disabled])').first();
 
-  const mountedAt = await frame.evaluate(() => performance.now());
-  if (!(await visible(sidebar))) {
-    const diagnostic = await frame.evaluate(() => ({
-      elapsed: Math.round(performance.now()),
-      theme: document.documentElement.dataset,
-      shellChildren: [...(document.querySelector('.app-shell')?.children || [])].map(element => element.className),
-      sidebarClasses: [...document.querySelectorAll('[class*="sidebar"]')].map(element => element.className).slice(0, 20),
-      sidebarWrapper: document.querySelector('.auto-hide-panel--sidebar')?.className,
-      pages: document.querySelectorAll('.workbench-page').length,
-    }));
-    throw new Error('Initial sidebar is unavailable: ' + JSON.stringify(diagnostic));
-  }
-  assert.equal(await visible(sidebar), true, 'The sidebar must be visible during the four-second introduction.');
-  const transitionMs = await sidebar.evaluate((element) =>
-    Math.max(...getComputedStyle(element).transitionDuration.split(',').map((value) =>
-      value.trim().endsWith('ms') ? Number.parseFloat(value) : Number.parseFloat(value) * 1000)));
-  assert.ok(transitionMs > 0 && transitionMs <= 1000,
-    'Sidebar transition must complete within one second (' + transitionMs + 'ms).');
-  const sidebarSeenAt = Date.now();
-  const initialRootBox = await root.boundingBox();
-  assert.ok(initialRootBox);
-  const moveOutsideHost = () => workbench.hover({ position: {
-    x: Math.max(20, initialRootBox.width - 20), y: 12,
-  } });
-  const introSidebarBox = await sidebar.boundingBox();
-  assert.ok(introSidebarBox);
-  await window.mouse.move(introSidebarBox.x + 30, introSidebarBox.y + 100);
-  const beforeFourSeconds = Math.max(0, 3500 - (Date.now() - sidebarSeenAt));
-  if (beforeFourSeconds) await new Promise(resolve => setTimeout(resolve, beforeFourSeconds));
-  assert.equal(await visible(sidebar), true, 'The sidebar disappeared before the four-second introduction elapsed.');
-  await new Promise(resolve => setTimeout(resolve, 700));
-  assert.equal(await visible(sidebar), true, 'The sidebar collapsed at four seconds while the pointer remained inside.');
-  await moveOutsideHost();
-
-  try {
-    await waitFor(frame, async () => !(await visible(sidebar)), 'automatic sidebar to hide after four seconds', 2500);
-  } catch (error) {
-    const state = await frame.evaluate(() => ({
-      installed: document.documentElement.dataset.aioAutoHidePanels,
-      shell: document.querySelector('.app-shell')?.className,
-      sidebar: document.querySelector('.sidebar')?.className,
-      sidebarWrapper: document.querySelector('.auto-hide-panel--sidebar')?.className,
-      pages: document.querySelectorAll('.workbench-page').length,
-      active: document.activeElement?.outerHTML?.slice(0, 200),
-    }));
-    throw new Error(error.message + ': ' + JSON.stringify(state));
-  }
+  await waitFor(frame, () => visible(sidebar), 'sidebar expanded by default');
+  await workbench.hover({ position: { x: 10, y: 12 } });
+  await new Promise(resolve => setTimeout(resolve, 4250));
+  assert.equal(await visible(sidebar), true, 'The sidebar must remain visible when the pointer moves away.');
+  await sidebarTrigger.click();
+  await waitFor(frame, async () => !(await visible(sidebar)), 'sidebar to close on click');
   const rootBox = await root.boundingBox();
   const middleBox = await workbench.boundingBox();
   assert.ok(rootBox && middleBox);
@@ -155,31 +114,24 @@ async function verifyAutoPanels(window, frame, app) {
   await ordinaryEdge('right');
   assert.equal(await visible(inspector), false, 'Ordinary right edge unexpectedly revealed inspector.');
 
-  const hoverWithAnimation = async () => {
-    const samples = [];
-    await sidebarTrigger.hover();
-    const deadline = Date.now() + 450;
-    while (Date.now() < deadline) {
-      samples.push(await sidebar.evaluate(element => Number.parseFloat(getComputedStyle(element).opacity)));
-      await new Promise(resolve => setTimeout(resolve, 25));
-    }
-    assert.ok(samples.some(value => value > 0 && value < 1), 'Sidebar animation exposed no intermediate frame.');
-  };
-
-  if (await visible(input)) await input.focus();
-  const focusBeforeEdges = await frame.evaluate(() => document.activeElement?.tagName + '.' + document.activeElement?.className);
-  await hoverWithAnimation();
-  await waitFor(frame, () => visible(sidebar), 'left edge to reveal the sidebar');
+  await sidebarTrigger.hover();
+  await new Promise(resolve => setTimeout(resolve, 350));
+  assert.equal(await visible(sidebar), false, 'Hover reopened the sidebar.');
+  await sidebarTrigger.click();
+  await waitFor(frame, () => visible(sidebar), 'left toggle to open sidebar');
   const sidebarBox = await sidebar.boundingBox();
   const middleWhileSidebar = await workbench.boundingBox();
   const contentWhileSidebar = await workbenchContent.boundingBox();
   assert.ok(sidebarBox && middleWhileSidebar && contentWhileSidebar
     && contentWhileSidebar.x >= sidebarBox.x + sidebarBox.width - 2, 'Sidebar must reserve space beside the middle workspace.');
   assert.ok(middleWhileSidebar.width >= rootBox.width - 4, 'Revealed sidebar must not consume middle workspace width.');
-  await waitFor(frame, async () => await frame.evaluate(() => document.activeElement?.tagName + '.' + document.activeElement?.className) === focusBeforeEdges,
-    'sidebar edge focus restoration', 1000);
   await moveOutsidePanel('left');
-  await waitFor(frame, async () => !(await visible(sidebar)), 'sidebar to hide after pointer leaves');
+  await new Promise(resolve => setTimeout(resolve, 350));
+  assert.equal(await visible(sidebar), true, 'Moving the pointer away collapsed the sidebar.');
+  await sidebarTrigger.click();
+  await waitFor(frame, async () => !(await visible(sidebar)), 'left toggle to close sidebar');
+  if (await visible(input)) await input.focus();
+  const focusBeforeEdges = await frame.evaluate(() => document.activeElement?.tagName + '.' + document.activeElement?.className);
 
   await hoverEdge('right');
   await waitFor(frame, () => visible(inspector), 'right edge to reveal the inspector');
@@ -205,12 +157,6 @@ async function verifyAutoPanels(window, frame, app) {
   await moveOutsidePanel('right');
   await waitFor(frame, async () => !(await visible(inspector)), 'inspector to hide after pointer leaves');
 
-  await sidebarTrigger.click();
-  await waitFor(frame, () => visible(sidebar), 'left toolbar click to reveal sidebar');
-  await sidebarTrigger.click();
-  assert.equal(await visible(sidebar), true, 'Clicking the visible left toolbar button closed the sidebar.');
-  await moveOutsidePanel('left');
-  await waitFor(frame, async () => !(await visible(sidebar)), 'sidebar hide after click reveal');
   await inspectorTrigger.click();
   await waitFor(frame, () => visible(inspector), 'right toolbar click to reveal inspector');
   await inspectorTrigger.click();
@@ -270,7 +216,7 @@ async function verifyAutoPanels(window, frame, app) {
   assert.equal(await visible(inspector), false, 'Bottom terminal right edge unexpectedly revealed inspector.');
 
   return {
-    introVisible: true,
+    sidebarInitiallyVisible: true,
     sidebarReservedSpace: true,
     inspectorOverlay: true,
     middleWidth: Math.round(middleBox.width),
@@ -281,11 +227,10 @@ async function verifyAutoPanels(window, frame, app) {
     narrowPanelsMounted: true,
     noInertOrScrim: true,
     toolbarButtonsOnly: true,
-    visibleClickDoesNotClose: true,
+    leftTogglePersistsAfterPointerExit: true,
     toolbarOrder: true,
     mirroredIcons: true,
-    hoverAndClick: true,
-    animated: true,
+    inspectorHoverAndClick: true,
     ordinaryEdgesIgnored: true,
     bottomTerminalIgnored: true,
   };

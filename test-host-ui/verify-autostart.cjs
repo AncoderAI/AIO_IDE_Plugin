@@ -83,13 +83,13 @@ async function launch(_electron, code, profile, extensions, workspace) {
 }
 
 async function chooseLanguage(frame, current, next) {
-  await frame.locator('.aio-panel-toggle-left').hover();
+  if (await frame.locator('.aio-panel-toggle-left').getAttribute('aria-expanded') === 'false') await frame.locator('.aio-panel-toggle-left').click();
   await frame.locator('.sidebar').getByText(current === 'en' ? 'Settings' : '设置', { exact: true }).last().click();
   await frame.locator('.settings-nav').getByText(current === 'en' ? 'Appearance' : '外观', { exact: true }).click();
   const selector = frame.locator('select').filter({ has: frame.locator('option[value="zh-CN"]') });
   await selector.selectOption(next);
   await frame.waitForFunction(locale => document.documentElement.lang === locale, next);
-  await frame.locator('.aio-file-preview-edge').filter({ hasText: next === 'en' ? /file preview/i : '文件预览' }).waitFor({ state: 'attached' });
+  await frame.getByRole('button', { name: next === 'en' ? /^(Show|Hide) sidebar$/ : /^(显示|收起)左侧栏$/ }).waitFor();
   await waitFor(() => frame.evaluate(async locale => {
     const settings = await window.__TAURI__.core.invoke('desktop_request', { channel: 'settings:get', args: [] });
     return settings.locale === locale;
@@ -98,7 +98,7 @@ async function chooseLanguage(frame, current, next) {
 
 async function setWorkbenchAutostart(frame, language, enabled) {
   const chinese = language === 'zh-CN';
-  await frame.locator('.aio-panel-toggle-left').hover();
+  if (await frame.locator('.aio-panel-toggle-left').getAttribute('aria-expanded') === 'false') await frame.locator('.aio-panel-toggle-left').click();
   await frame.locator('.sidebar').getByText(chinese ? '设置' : 'Settings', { exact: true }).last().click();
   await frame.locator('.settings-nav').getByText(chinese ? '常规' : 'General', { exact: true }).click();
   const label = chinese ? '启动 VS Code 时打开 AIO 工作台' : 'Open AIO Workbench when VS Code starts';

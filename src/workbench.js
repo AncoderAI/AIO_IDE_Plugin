@@ -9,9 +9,9 @@ const path = require('node:path')
 const readline = require('node:readline')
 const { LazyHistory, key, previewKey, providers, queryWithNode } = require('./lazy-history')
 const { openCli } = require('./launcher')
-const { PreviewGroupController } = require('./preview-group')
 const { resolveDroppedDirectories, resolveDroppedReferences, validFileDropRequest } = require('./file-drop')
 const { localize } = require('./localize')
+const { configPath, publicProfile, runInstaller, saveProfile, supportsProfile } = require('./cli-setup')
 const {
   HANDOFF_TTL_MS, clearProjectHandoff, currentWorkspaceMatches, projectRoot, registeredProject,
   projectFolderUri, samePath, storeProjectHandoff, uniquePaths,
@@ -22,6 +22,7 @@ const MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 const REQUEST_TIMEOUT_MS = 90_000
 const TERMINAL_BATCH_DELAY_MS = 32
 const TERMINAL_BATCH_MAX_CHARS = 256 * 1024
+const SIDEBAR_VISIBLE_KEY = 'workbench.sidebarVisible'
 const MIN_NODE_VERSION = [22, 13, 0]
 
 function errorMessage(error) {
@@ -208,7 +209,7 @@ function nonce() {
   return randomBytes(24).toString('base64url')
 }
 
-function renderWorkbenchHtml(html, webview, uiUri, bridgeUri, fileDropUri, panelScriptUri, panelStyleUri, historyUri) {
+function renderWorkbenchHtml(html, webview, uiUri, bridgeUri, fileDropUri, panelScriptUri, panelStyleUri, historyUri, sidebarVisible = true, cliSetupUri) {
   const token = nonce()
   const base = String(uiUri).replace(/\/?$/, '/')
   const csp = [
@@ -223,7 +224,9 @@ function renderWorkbenchHtml(html, webview, uiUri, bridgeUri, fileDropUri, panel
     "form-action 'none'",
   ].join('; ')
   let result = html.replace(/<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*>\s*/gi, '')
-  result = result.replace(/<head(\s[^>]*)?>/i, (head) => `${head}\n<meta http-equiv="Content-Security-Policy" content="${csp}">\n<base href="${base}">${panelStyleUri ? `\n<link rel="stylesheet" href="${panelStyleUri}">` : ''}\n<script nonce="${token}" src="${bridgeUri}"></script>${fileDropUri ? `\n<script nonce="${token}" src="${fileDropUri}"></script>` : ''}${panelScriptUri ? `\n<script nonce="${token}" src="${panelScriptUri}"></script>` : ''}`)
+  result = result.replace(/<head(\s[^>]*)?>/i, (head) => `${head}\n<meta http-equiv="Content-Security-Policy" content="${csp}">\n<base href="${base}">
+<meta name="aio-sidebar-visible" content="${sidebarVisible !== false}">${panelStyleUri ? `\n<link rel="stylesheet" href="${panelStyleUri}">` : ''}\n<script nonce="${token}" src="${bridgeUri}"></script>${fileDropUri ? `\n<script nonce="${token}" src="${fileDropUri}"></script>` : ''}${panelScriptUri ? `\n<script nonce="${token}" src="${panelScriptUri}"></script>` : ''}`)
+  if (cliSetupUri) result = result.replace('</head>', `<script nonce="${token}" src="${cliSetupUri}"></script></head>`)
   if (historyUri) result = result.replace('</head>', `<script nonce="${token}" src="${historyUri}"></script></head>`)
   result = result.replace(/<script\b(?![^>]*\bnonce=)/gi, `<script nonce="${token}"`)
   return result
@@ -257,8 +260,6 @@ class WorkbenchHost {
     this.terminalOutputChars = 0
     this.terminalOutputTimer = undefined
     this.projectSwitch = undefined
-    this.previewGroup = options.previewGroupController || new PreviewGroupController(vscode, context, options.previewGroup)
-    this.previewReadyPanels = new WeakSet()
     this.t = (key, values) => localize(vscode, key, values)
     this.log = vscode.window.createOutputChannel(this.t('workbenchTitle'))
   }
@@ -425,109 +426,77 @@ class WorkbenchHost {
   }
 
   async createWorkbenchPanel(uiRoot) {
-    const layout = await this.previewGroup.captureBaseline()
-    const explorerOnRight = this.vscode.workspace.getConfiguration('workbench.sideBar').get('location') === 'right'
-    if (explorerOnRight) await this.vscode.commands.executeCommand('workbench.action.moveSideBarLeft')
-    const tabGroups = this.vscode.window.tabGroups
-    const initial = tabGroups?.all || []
-    const keep = initial.every(group => !group.tabs.length) ? initial.at(-1) : undefined
-    const empty = initial.filter(group => !group.tabs.length && group !== keep)
-    if (empty.length && tabGroups.close) await tabGroups.close(empty, true)
-    const groups = tabGroups?.all || []
-    await this.ensureHorizontalGroups(layout, groups)
-    const last = groups.reduce((right, group) => !right || group.viewColumn > right.viewColumn ? group : right, undefined)
-    const reuse = last && !last.tabs.length
-    if (!reuse) {
-      if (groups.length > 1) await this.vscode.commands.executeCommand('workbench.action.focusLastEditorGroup')
-      await this.vscode.commands.executeCommand('workbench.action.newGroupRight')
+    const { window, commands, ViewColumn } = this.vscode
+    const tabs = window.tabGroups
+    let groups = tabs.all
+    // Older versions could persist an empty horizontal pair after opening preview.
+    if (groups.length === 2 && groups.every(group => !group.tabs.length)) {
+      const layout = await commands.executeCommand('vscode.getEditorLayout')
+      if (layout?.orientation === 0 && tabs.all.length === 2 && tabs.all.every(group => !group.tabs.length)) {
+        await tabs.close(tabs.all.find(group => !group.isActive), true)
+        groups = tabs.all
+      }
     }
-    const panel = this.vscode.window.createWebviewPanel('aio.workbench', this.t('workbenchTitle'), reuse ? last.viewColumn : this.vscode.ViewColumn.Active, {
+    const only = groups.length === 1 ? groups[0] : undefined
+    let column = Math.max(...groups.map(group => group.viewColumn))
+    let dedicated = groups.length > 1 && !groups.find(group => group.viewColumn === column)?.tabs.length
+    if (only?.tabs.length) {
+      await commands.executeCommand('workbench.action.newGroupRight')
+      column = ViewColumn.Active
+      dedicated = true
+    }
+    const panel = window.createWebviewPanel('aio.workbench', this.t('workbenchTitle'), column, {
       enableScripts: true,
       retainContextWhenHidden: true,
       enableCommandUris: false,
       localResourceRoots: [this.vscode.Uri.file(uiRoot), this.vscode.Uri.file(path.join(this.context.extensionPath, 'src'))],
     })
-    try {
-      await this.vscode.commands.executeCommand('workbench.action.lockEditorGroup')
-      return panel
-    } catch (error) {
-      panel.dispose()
-      await this.previewGroup.close()
-      throw error
+    let lockedByAio = false
+    if (dedicated) {
+      try {
+        await commands.executeCommand('workbench.action.lockEditorGroup')
+        lockedByAio = true
+      } catch (error) { this.log.appendLine(errorMessage(error)) }
     }
+    this.placeFileBesideWorkbench(panel, lockedByAio)
+    return panel
   }
 
-  async ensureHorizontalGroups(layout, groups) {
-    if (groups.length < 2 || !layout || (layout.orientation === 0 && layout.groups.every(group => !group.groups))) return
-    await this.vscode.commands.executeCommand('vscode.setEditorLayout', {
-      orientation: 0, groups: groups.map(() => ({})),
-    })
-  }
+  placeFileBesideWorkbench(panel, lockedByAio) {
+    const { window, commands } = this.vscode
+    const tabs = window.tabGroups
+    let moving = false
+    const isWorkbench = tab => tab.input?.viewType === 'aio.workbench'
+      || tab.input?.viewType === 'mainThreadWebview-aio.workbench'
+    const ownsOnlyGroup = () => this.panel === panel && tabs.all.length === 1
+      && tabs.all[0].tabs.some(isWorkbench)
+    const unlockIfAlone = () => {
+      if (moving || !lockedByAio || !ownsOnlyGroup()) return
+      lockedByAio = false
+      void commands.executeCommand('workbench.action.unlockEditorGroup').then(undefined, error => {
+        if (this.panel === panel) this.log.appendLine(errorMessage(error))
+      })
+    }
+    this.disposables.push(tabs.onDidChangeTabGroups(unlockIfAlone))
+    this.disposables.push(tabs.onDidChangeTabs(({ opened }) => {
+      if (moving || !ownsOnlyGroup()) return
+      const [group] = tabs.all
+      if (!opened.some(tab => tab.group === group && !isWorkbench(tab))) return
 
-  watchWorkbenchPosition(panel) {
-    const tabs = this.vscode.window.tabGroups
-    if (!tabs?.onDidChangeTabGroups) return
-    let queue = Promise.resolve()
-    let lastMove
-    const correct = async () => {
-      if (this.panel !== panel || this.previewOpening || !panel.viewColumn) return
-      const groups = tabs.all
-      const count = groups.length
-      if (count === 1 && groups[0].tabs?.length > 1) {
-        panel.reveal(panel.viewColumn)
-        await this.vscode.commands.executeCommand('workbench.action.moveEditorToRightGroup')
-        await this.vscode.commands.executeCommand('workbench.action.lockEditorGroup')
-        await this.vscode.commands.executeCommand('workbench.action.focusPreviousGroup')
-      }
-      if (count < 2) return
-      const layout = await this.vscode.commands.executeCommand('vscode.getEditorLayout')
-      if (this.panel !== panel) return
-      await this.ensureHorizontalGroups(layout, groups)
-      const column = panel.viewColumn
-      if (count === 2 && column === count && this.previewReadyPanels.has(panel) && !this.previewGroup.managed && !this.previewGroup.abandoned) {
-        await this.previewGroup.attach(panel)
-      }
-      if (!column || column >= count || this.panel !== panel || this.previewOpening) {
-        lastMove = undefined
-        return
-      }
-      // Focus and resize notifications can repeat while a host-owned group stays on the right.
-      const move = column + '/' + count
-      if (lastMove === move) return
-      lastMove = move
-      const focused = tabs.activeTabGroup.viewColumn
-      panel.reveal(column)
-      for (let step = column; step < count && this.panel === panel; step++) {
-        await this.vscode.commands.executeCommand('workbench.action.moveActiveEditorGroupRight')
-      }
-      if (focused !== column && this.panel === panel) {
-        const target = focused > column ? focused - 1 : focused
-        for (let step = count; step > target; step--) {
-          await this.vscode.commands.executeCommand('workbench.action.focusPreviousGroup')
-        }
-      }
-    }
-    const schedule = () => {
-      queue = queue.then(correct).catch(error => this.log.appendLine(errorMessage(error)))
-    }
-    // Cursor also reports focus changes as tab-group changes. Only a change in
-    // group count needs automatic repositioning there.
-    let knownCount = tabs.all.length
-    this.disposables.push(tabs.onDidChangeTabGroups(() => {
-      const count = tabs.all.length
-      if (this.previewGroup.useExplicitWidths && knownCount === count) return
-      knownCount = count
-      schedule()
+      // Only separate files that opened in the sole AIO group. User splits stay in place.
+      moving = true
+      void (async () => {
+        panel.reveal(group.viewColumn)
+        await commands.executeCommand('workbench.action.moveEditorToRightGroup')
+        if (this.panel !== panel || !panel.active || tabs.all.length !== 2) return
+        await commands.executeCommand('workbench.action.lockEditorGroup')
+        lockedByAio = true
+        if (this.panel === panel && panel.active) await commands.executeCommand('workbench.action.focusFirstEditorGroup')
+      })().catch(error => this.log.appendLine(errorMessage(error))).finally(() => {
+        moving = false
+        unlockIfAlone()
+      })
     }))
-    if (tabs.onDidChangeTabs) this.disposables.push(tabs.onDidChangeTabs(event => { if (event.opened.length && tabs.all.length === 1) schedule() }))
-    let lastColumn = panel.viewColumn
-    const listener = panel.onDidChangeViewState?.(() => {
-      if (this.previewGroup.useExplicitWidths || lastColumn === panel.viewColumn) return
-      lastColumn = panel.viewColumn
-      schedule()
-    })
-    if (listener) this.disposables.push(listener)
-    schedule()
   }
 
   async createPanel() {
@@ -544,7 +513,6 @@ class WorkbenchHost {
     let service
     try {
       this.panel = panel
-      this.watchWorkbenchPosition(panel)
       const panelDisposable = panel.onDidDispose(() => this.close(panel))
       this.disposables.push(panelDisposable)
       const profilePath = path.join(storageUri.fsPath, 'workbench')
@@ -578,11 +546,17 @@ class WorkbenchHost {
         return service.start()
       })
       const messageDisposable = panel.webview.onDidReceiveMessage((message) => {
-        void ready.then(() => this.handleMessage(message, panel, service), () => {})
+        if (message?.type === 'aio:sidebar-visibility') {
+          void this.handleMessage(message, panel, service).catch(error => this.log.appendLine(errorMessage(error)))
+        } else {
+          void ready.then(() => this.handleMessage(message, panel, service), () => {})
+        }
       })
       this.disposables.push(messageDisposable)
       const historyUri = panel.webview.asWebviewUri(this.vscode.Uri.file(this.context.asAbsolutePath(path.join('src', 'history-view.js'))))
-      panel.webview.html = renderWorkbenchHtml(source, panel.webview, uiUri, bridgeUri, fileDropUri, panelScriptUri, panelStyleUri, historyUri)
+      const cliSetupUri = panel.webview.asWebviewUri(this.vscode.Uri.file(this.context.asAbsolutePath('src/cli-setup-view.js')))
+      panel.webview.html = renderWorkbenchHtml(source, panel.webview, uiUri, bridgeUri, fileDropUri, panelScriptUri, panelStyleUri, historyUri,
+        this.context.globalState?.get(SIDEBAR_VISIBLE_KEY, true), cliSetupUri)
       await ready
       if (this.panel !== panel) throw new Error(this.t('panelClosed'))
       this.projectSync = Promise.resolve(this.options.projectRegistry?.syncService?.(service)).catch((error) => {
@@ -604,36 +578,10 @@ class WorkbenchHost {
     }
   }
 
-  async revealFilePreview(panel) {
-    const tabs = this.vscode.window.tabGroups
-    if (tabs?.all.length === 1) {
-      await this.vscode.commands.executeCommand('workbench.action.newGroupLeft')
-      if (this.panel !== panel) return
-      // The new preview group is active. Focus the existing right-hand group
-      // without opening the webview into whichever group VS Code just activated.
-      await this.vscode.commands.executeCommand('workbench.action.focusLastEditorGroup')
-    }
-    if (!this.previewGroup.managed) await this.previewGroup.attach(panel)
-    if (this.panel === panel) await this.previewGroup.showFromTrigger()
-  }
-
   async handleMessage(message, panel = this.panel, service = this.service) {
     if (!panel || !service || this.panel !== panel || this.service !== service) return
-    if (message?.type === 'aio:file-preview-ready') {
-      if (this.previewReadyPanels.has(panel)) return
-      this.previewReadyPanels.add(panel)
-      await this.previewGroup.attach(panel)
-      return
-    }
-    if (message?.type === 'aio:file-preview-group' && message.action === 'show') {
-      if (!this.previewOpening) {
-        this.previewOpening = this.revealFilePreview(panel).finally(() => { this.previewOpening = undefined })
-      }
-      await this.previewOpening
-      return
-    }
-    if (message?.type === 'aio:file-preview-group' && message.action === 'aio-enter') {
-      this.previewGroup.aioPointerEntered()
+    if (message?.type === 'aio:sidebar-visibility') {
+      if (typeof message.visible === 'boolean') await this.context.globalState?.update(SIDEBAR_VISIBLE_KEY, message.visible)
       return
     }
     if (message?.type === 'aio:project-activate') {
@@ -710,10 +658,51 @@ class WorkbenchHost {
     }
   }
 
+  async cliSetupRequest(channel, args, service) {
+    if (this.vscode.workspace.isTrusted === false) throw new Error(this.t('untrustedWorkspace'))
+    const [agent, settings] = args
+    if (channel === 'aio-cli:install') {
+      if (args.length !== 1 || !providers.has(agent)) throw new Error('Select a supported coding CLI.')
+      if (this.installingCli) throw new Error(this.t('installCliBusy'))
+      this.installingCli = agent
+      try {
+        let rows = await service.request('coding-plugins:list', [true])
+        if (!rows.some(row => row.id === agent && row.available)) {
+          await this.vscode.window.withProgress({
+            location: this.vscode.ProgressLocation.Notification, title: this.t('installCliProgress', { agent }), cancellable: false,
+          }, () => (this.options.runCliInstaller || runInstaller)(agent))
+          rows = await service.request('coding-plugins:list', [true])
+        }
+        const installed = rows.find(row => row.id === agent)
+        if (installed?.available && (!installed.installed || !installed.enabled)) {
+          await service.request('coding-plugins:set', [agent, installed.installed ? 'enable' : 'install'])
+        }
+        return { available: Boolean(installed?.available) }
+      } finally {
+        this.installingCli = undefined
+      }
+    }
+    if (!supportsProfile(agent)) throw new Error('Select OMP or Claude Code.')
+    if (channel === 'aio-cli:profile' && args.length === 1) return publicProfile(agent)
+    if (channel === 'aio-cli:save-profile' && args.length === 2) {
+      if (this.savingCliProfile) throw new Error(this.t('saveCliBusy'))
+      this.savingCliProfile = true
+      try { return await saveProfile(agent, settings) }
+      finally { this.savingCliProfile = false }
+    }
+    if (channel === 'aio-cli:open-config' && args.length === 1) {
+      const document = await this.vscode.workspace.openTextDocument(this.vscode.Uri.file(configPath(agent)))
+      await this.vscode.window.showTextDocument(document, { preview: false })
+      return true
+    }
+    throw new Error('Unsupported CLI configuration action.')
+  }
+
   async desktopRequest(input, service = this.service) {
     if (typeof input.channel !== 'string' || input.channel.length < 1 || input.channel.length > 128) throw new TypeError('Invalid desktop channel')
     if (!Array.isArray(input.args) || input.args.length > 16) throw new TypeError('Invalid desktop arguments')
     let { channel, args } = input
+    if (channel.startsWith('aio-cli:')) return this.cliSetupRequest(channel, args, service)
     if (['settings:get', 'settings:update', 'app:refresh-harnesses'].includes(channel)) {
       const config = this.vscode.workspace.getConfiguration('aio')
       // The desktop renderer calls this field launchAtLogin. In the extension,
@@ -848,7 +837,6 @@ class WorkbenchHost {
     if (panel && this.panel !== panel) return
     this.panel = undefined
     this.flushTerminalOutput()
-    void this.previewGroup.close()
     this.notifyPanelChanged()
     for (const request of this.referenceRequests.values()) {
       clearTimeout(request.timer)
@@ -871,7 +859,6 @@ class WorkbenchHost {
     this.panel?.dispose()
     this.close()
     this.log.dispose()
-    void this.previewGroup.dispose()
   }
 }
 

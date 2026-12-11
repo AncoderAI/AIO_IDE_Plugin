@@ -28,7 +28,7 @@ async function revealSidebar(frame) {
   if (await sidebar.isVisible().catch(() => false)
     && !await collapsed()) return sidebar;
   const trigger = frame.getByRole('button', { name: '显示左侧栏', exact: true }).first();
-  await trigger.hover({ force: true });
+  await trigger.click();
   await waitFor(async () => await sidebar.isVisible().catch(() => false) && !await collapsed(), 'sidebar reveal');
   return sidebar;
 }
@@ -130,8 +130,8 @@ async function verifyPageBack(window, initialFrame, project) {
   await waitFor(async () => (await frame.locator('.workbench-page').count()) === 0 && await terminal.isVisible(), 'return to session');
 
   await moveToWorkArea(window, frame);
-  await waitFor(async () => await sidebar.getAttribute('data-collapsed') === 'true'
-    || (await sidebar.getAttribute('class') || '').includes('aio-panel-hidden'), 'session sidebar auto-hide', 6000);
+  await new Promise(resolve => setTimeout(resolve, 450));
+  assert.equal(await sidebar.isVisible(), true, 'Returning to the session collapsed the sidebar.');
   assert.equal(await terminal.isVisible(), true, 'Returning to session did not restore the existing terminal.');
   assert.equal(await frame.evaluate(() => document.querySelector('.xterm') === window.__aioPageBackTerminal), true,
     'Page navigation replaced or closed the terminal.');
@@ -142,7 +142,7 @@ async function verifyPageBack(window, initialFrame, project) {
   return {
     history: [initialTitle, '项目', '设置', '项目', initialTitle],
     sidebarPinnedOnPages: true,
-    sidebarAutoHiddenOnSession: true,
+    sidebarStaysOpenOnSession: true,
     terminalPreserved: true,
     composerDraftPreserved: true,
     pagesFillAvailableArea: true,

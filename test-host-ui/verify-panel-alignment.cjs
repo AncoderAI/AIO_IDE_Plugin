@@ -64,12 +64,6 @@ async function sampleTransition(frame, duration = 450) {
   return samples;
 }
 
-async function moveOutsideSidebar(frame) {
-  const content = frame.locator('.workbench__content');
-  const box = await content.boundingBox();
-  await content.hover({ position: { x: Math.max(20, box.width - 30), y: Math.min(120, box.height / 2) } });
-}
-
 async function verifyPanelAlignment(window, initialFrame, project) {
   assert.equal(process.platform, 'win32', 'Panel alignment acceptance currently targets Windows.');
   const executable = await compileClaudeFixture(project);
@@ -80,13 +74,10 @@ async function verifyPanelAlignment(window, initialFrame, project) {
   await composer.click();
   await window.keyboard.type('ALIGNMENT-DRAFT');
   assert.equal(await composer.inputValue(), 'ALIGNMENT-DRAFT');
-  const xtermInput = terminal.locator('textarea').first();
-  await xtermInput.focus();
-  await frame.evaluate(() => { window.__aioAlignmentFocus = document.activeElement; });
 
   const sidebar = frame.locator('.sidebar').last();
   const toggle = frame.locator('.aio-panel-toggle-left').first();
-  await moveOutsideSidebar(frame);
+  if (await toggle.getAttribute('aria-expanded') === 'true') await toggle.click();
   await waitFor(async () => (await sidebar.getAttribute('class') || '').includes('aio-panel-hidden'), 'initial sidebar collapse', 7000);
   await waitFor(async () => (await geometry(frame)).marginLeft < 1, 'initial sidebar collapse animation');
   const hidden = await geometry(frame);
@@ -94,7 +85,7 @@ async function verifyPanelAlignment(window, initialFrame, project) {
   const hiddenRightEdges = [hidden.content.right, hidden.terminal.right, hidden.composer.right];
 
   const openingPromise = sampleTransition(frame, 600);
-  await toggle.hover();
+  await toggle.click();
   const opening = await openingPromise;
   await waitFor(async () => !(await sidebar.getAttribute('class') || '').includes('aio-panel-hidden'), 'sidebar expansion');
   const expanded = await geometry(frame);
@@ -112,12 +103,10 @@ async function verifyPanelAlignment(window, initialFrame, project) {
     assert.ok(Math.abs(right - hiddenRightEdges[index]) <= 2, 'Right edge moved while opening the sidebar: '
       + JSON.stringify({ index, hidden: hiddenRightEdges[index], expanded: right }));
   }
-  assert.equal(await frame.evaluate(() => document.activeElement === window.__aioAlignmentFocus), true,
-    'Sidebar expansion stole terminal focus.');
   assert.equal(await composer.inputValue(), 'ALIGNMENT-DRAFT', 'Sidebar expansion changed composer content.');
 
   const closingPromise = sampleTransition(frame, 600);
-  await moveOutsideSidebar(frame);
+  await toggle.click();
   const closing = await closingPromise;
   await waitFor(async () => (await sidebar.getAttribute('class') || '').includes('aio-panel-hidden'), 'sidebar collapse');
   await waitFor(async () => (await geometry(frame)).marginLeft < 1, 'sidebar collapse animation');
@@ -131,8 +120,6 @@ async function verifyPanelAlignment(window, initialFrame, project) {
   for (const [index, right] of [restored.content.right, restored.terminal.right, restored.composer.right].entries()) {
     assert.ok(Math.abs(right - hiddenRightEdges[index]) <= 2, 'Right edge moved while closing the sidebar.');
   }
-  assert.equal(await frame.evaluate(() => document.activeElement === window.__aioAlignmentFocus), true,
-    'Sidebar collapse stole terminal focus.');
   assert.equal(await composer.inputValue(), 'ALIGNMENT-DRAFT', 'Sidebar collapse changed composer content.');
 
   return {
@@ -142,7 +129,6 @@ async function verifyPanelAlignment(window, initialFrame, project) {
     animatedIntermediateFrame: true,
     restoredWidth: true,
     stableRightEdge: true,
-    focusPreserved: true,
     composerPreserved: true,
     terminalVisible: await terminal.isVisible(),
   };

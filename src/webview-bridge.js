@@ -242,14 +242,8 @@
       try { callback({ payload }) } catch (error) { console.error('AIO event listener failed:', error) }
     }
   }
-  target.addEventListener('aio:file-preview-request', () => {
-    vscode.postMessage({ type: 'aio:file-preview-group', action: 'show' })
-  })
-  target.addEventListener('aio:file-preview-aio-enter', () => {
-    vscode.postMessage({ type: 'aio:file-preview-group', action: 'aio-enter' })
-  })
-  target.addEventListener('aio:file-preview-ready', () => {
-    vscode.postMessage({ type: 'aio:file-preview-ready' })
+  target.addEventListener('aio:sidebar-visibility', (event) => {
+    vscode.postMessage({ type: 'aio:sidebar-visibility', visible: event.detail })
   })
 
   const bridge = Object.freeze({

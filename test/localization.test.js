@@ -10,10 +10,10 @@ const { historyCopy } = require('../src/history-view')
 
 test('plugin-added workbench text supports English and Simplified Chinese', () => {
   assert.deepEqual(panelCopy('en'), {
-    left: 'Show sidebar', preview: 'File preview', showPreview: 'Show file preview',
+    left: 'Show sidebar', hideLeft: 'Hide sidebar',
   })
   assert.deepEqual(panelCopy('zh-CN'), {
-    left: '显示左侧栏', preview: '文件预览', showPreview: '显示文件预览',
+    left: '显示左侧栏', hideLeft: '收起左侧栏',
   })
   assert.deepEqual(historyCopy('en-US'), { empty: 'No history sessions', loading: 'Loading…' })
   assert.deepEqual(historyCopy('zh-Hans'), { empty: '没有历史会话', loading: '正在加载…' })

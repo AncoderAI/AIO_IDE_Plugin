@@ -51,12 +51,8 @@ test('webview bridge correlates requests and forwards named events', async () =>
   target.emit('message', { data: { type: 'aio:terminal-output', output: payloads } })
   assert.deepEqual(output, payloads.map(payload => ({ event: 'terminal:data', payload })))
   stop()
-  target.emit('aio:file-preview-request')
-  assert.deepEqual(sent.at(-1), { type: 'aio:file-preview-group', action: 'show' })
-  target.emit('aio:file-preview-aio-enter')
-  assert.deepEqual(sent.at(-1), { type: 'aio:file-preview-group', action: 'aio-enter' })
-  target.emit('aio:file-preview-ready')
-  assert.deepEqual(sent.at(-1), { type: 'aio:file-preview-ready' })
+  target.emit('aio:sidebar-visibility', { detail: false })
+  assert.deepEqual(sent.at(-1), { type: 'aio:sidebar-visibility', visible: false })
 })
 
 test('webview keeps terminal copy and paste shortcuts in the browser clipboard path', async () => {
@@ -376,144 +372,6 @@ test('workbench clipboard commands require the active panel and a visible termin
   host.dispose()
 })
 
-test('workbench panel gets a new locked editor group', async () => {
-  const cases = [
-    { side: 'left', groups: [], column: -1, actions: ['workbench.action.newGroupRight'] },
-    { side: 'right', groups: [], column: -1, actions: ['workbench.action.moveSideBarLeft', 'workbench.action.newGroupRight'] },
-    { side: 'left', groups: [{ viewColumn: 1, tabs: [] }, { viewColumn: 2, tabs: [] }, { viewColumn: 3, tabs: [] }], column: 3, actions: [] },
-    { side: 'left', groups: [{ viewColumn: 1, tabs: [{}] }, { viewColumn: 2, tabs: [{}] }], column: -1, actions: ['workbench.action.focusLastEditorGroup', 'workbench.action.newGroupRight'] },
-  ]
-  for (const scenario of cases) {
-    const actions = []
-    const panel = { id: 'aio-panel' }
-    const previewGroupController = {
-      captureBaseline: async () => {
-        actions.push('captureBaseline')
-        return scenario.groups.length > 1 ? { orientation: 0, groups: scenario.groups.map(() => ({})) } : { orientation: 0, groups: [{}] }
-      },
-      close: async () => {},
-      dispose: async () => {},
-    }
-    const vscode = {
-      workspace: { getConfiguration: () => ({ get: () => scenario.side }) },
-      ViewColumn: { Active: -1 },
-      Uri: { file: (value) => value },
-      commands: { executeCommand: async (command) => { actions.push(command) } },
-      window: {
-        createOutputChannel: () => ({ append() {}, appendLine() {}, dispose() {} }),
-        tabGroups: { all: scenario.groups },
-        createWebviewPanel: (_type, _title, column) => {
-          assert.equal(column, scenario.column)
-          actions.push('createWebviewPanel')
-          return panel
-        },
-      },
-    }
-    const context = { extensionPath: 'C:\\extension' }
-    const host = new WorkbenchHost(vscode, context, { previewGroupController })
-    const result = await host.createWorkbenchPanel('C:\\extension\\workbench\\ui')
-
-    assert.equal(result, panel)
-    assert.deepEqual(actions, [
-      'captureBaseline',
-      ...scenario.actions,
-      'createWebviewPanel',
-      'workbench.action.lockEditorGroup',
-    ])
-    host.dispose()
-  }
-})
-
-test('workbench moves itself back to the rightmost editor group after another group is added', async () => {
-  let changed
-  const actions = []
-  const panel = { viewColumn: 2, reveal: (column) => actions.push(['reveal', column]) }
-  const groups = [{ viewColumn: 1 }, { viewColumn: 2 }, { viewColumn: 3 }]
-  const vscode = {
-    commands: {
-      executeCommand: async (command) => {
-        actions.push(command)
-        if (command === 'vscode.getEditorLayout') return { orientation: 0, groups: groups.map(() => ({})) }
-        if (command === 'workbench.action.moveActiveEditorGroupRight') panel.viewColumn++
-      },
-    },
-    window: {
-      createOutputChannel: () => ({ append() {}, appendLine() {}, dispose() {} }),
-      tabGroups: {
-        all: groups,
-        activeTabGroup: { viewColumn: 1 },
-        onDidChangeTabGroups(listener) {
-          changed = listener
-          return { dispose() {} }
-        },
-      },
-    },
-  }
-  const host = new WorkbenchHost(vscode, {})
-  host.panel = panel
-  host.watchWorkbenchPosition(panel)
-  changed()
-  await new Promise(resolve => setImmediate(resolve))
-  await new Promise(resolve => setImmediate(resolve))
-
-  assert.equal(panel.viewColumn, 3)
-  assert.deepEqual(actions, [
-    'vscode.getEditorLayout',
-    ['reveal', 2],
-    'workbench.action.moveActiveEditorGroupRight',
-    'workbench.action.focusPreviousGroup',
-    'workbench.action.focusPreviousGroup',
-    'vscode.getEditorLayout',
-  ])
-  host.panel = undefined
-  host.dispose()
-})
-
-test('a host-owned group that stays to the right cannot trigger an endless correction loop', async () => {
-  const actions = []
-  let notify
-  const tabs = {
-    all: [{}, {}, {}], activeTabGroup: { viewColumn: 2 },
-    onDidChangeTabGroups(listener) { notify = listener; return { dispose() {} } },
-  }
-  const host = new WorkbenchHost({
-    window: { tabGroups: tabs, createOutputChannel: () => ({ appendLine() {}, dispose() {} }) },
-    commands: { executeCommand: async (id) => {
-      if (id === 'vscode.getEditorLayout') return { orientation: 0, groups: [{}, {}, {}] }
-      actions.push(id)
-    } },
-  }, {})
-  const panel = { viewColumn: 2, reveal() {} }
-  host.panel = panel
-  host.watchWorkbenchPosition(panel)
-  for (let i = 0; i < 10; i++) notify()
-  await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(actions, ['workbench.action.moveActiveEditorGroupRight'])
-  host.panel = undefined
-  host.dispose()
-})
-
-test('workbench preview timer attaches once after the webview ready handshake', async () => {
-  let attaches = 0
-  const previewGroupController = {
-    attach: async () => { attaches++ },
-    close: async () => {},
-    dispose: async () => {},
-  }
-  const vscode = { window: { createOutputChannel: () => ({ append() {}, appendLine() {}, dispose() {} }) } }
-  const host = new WorkbenchHost(vscode, {}, { previewGroupController })
-  const panel = {}
-  const service = {}
-  host.panel = panel
-  host.service = service
-
-  await host.handleMessage({ type: 'aio:file-preview-ready' }, panel, service)
-  await host.handleMessage({ type: 'aio:file-preview-ready' }, panel, service)
-  assert.equal(attaches, 1)
-  host.panel = undefined
-  host.service = undefined
-  host.dispose()
-})
 test('workbench startup switch reads VS Code settings and respects a workspace override', async () => {
   let workspacePreference
   let globalPreference = true
@@ -568,27 +426,5 @@ test('the host batches terminal output independently per tab and flushes before 
   assert.equal(host.terminalOutput.size, 0)
   assert.equal(host.terminalOutputTimer, undefined)
   assert.equal(sent.length, 2)
-  host.dispose()
-})
-
-test('preview focuses the existing AIO group without opening its webview in the new group', async () => {
-  const calls = []
-  const vscode = {
-    commands: { executeCommand: async command => calls.push(command) },
-    window: { tabGroups: { all: [{}] }, createOutputChannel: () => ({ dispose() {} }) },
-  }
-  const previewGroupController = {
-    managed: false,
-    attach: async () => calls.push('attach'),
-    showFromTrigger: async () => calls.push('show'),
-    close: async () => {},
-    dispose: async () => {},
-  }
-  const host = new WorkbenchHost(vscode, {}, { previewGroupController })
-  const panel = { reveal: () => assert.fail('preview must not reveal the webview into another editor group') }
-  host.panel = panel
-  await host.revealFilePreview(panel)
-  assert.deepEqual(calls, ['workbench.action.newGroupLeft', 'workbench.action.focusLastEditorGroup', 'attach', 'show'])
-  host.close(panel)
   host.dispose()
 })

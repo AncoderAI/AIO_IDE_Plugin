@@ -102,7 +102,7 @@ async function clickProject(window, frame, project) {
     const box = await root.boundingBox();
     if (box) await root.hover({ position: { x: 6, y: Math.min(180, box.height / 2) } });
     await new Promise(resolve => setTimeout(resolve, 300));
-    const show = frame.getByRole('button', { name: /(显示侧栏|Show sidebar)/i }).first();
+    const show = frame.getByRole('button', { name: /^(显示左侧栏|Show sidebar)$/i }).first();
     if (await show.isVisible().catch(() => false)) await show.click();
     else {
       const toolbarShow = frame.locator('.title-toolbar__nav button').first();

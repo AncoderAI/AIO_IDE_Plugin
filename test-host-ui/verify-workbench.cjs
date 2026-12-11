@@ -182,7 +182,7 @@ async function main() {
           return;
         }
         if (process.env.AIO_TEST_LAZY_HISTORY === '1') {
-          await frame.getByRole('button', { name: '显示左侧栏', exact: true }).hover();
+          if (await frame.locator('.aio-panel-toggle-left').getAttribute('aria-expanded') === 'false') await frame.locator('.aio-panel-toggle-left').click();
           const entries = frame.locator('.aio-history-provider');
           await entries.first().waitFor();
           assert.equal(await entries.count(), 3);
@@ -202,7 +202,7 @@ async function main() {
           await fs.rename(historyIndex, historyIndex + '.offline');
           const { reopenWorkbench } = require('./verify-workbench-clipboard.cjs');
           const reopened = await reopenWorkbench(window, frame);
-          await reopened.getByRole('button', { name: '显示左侧栏', exact: true }).hover();
+          if (await reopened.locator('.aio-panel-toggle-left').getAttribute('aria-expanded') === 'false') await reopened.locator('.aio-panel-toggle-left').click();
           const cachedSession = reopened.getByRole('button', { name: 'Codex · AIO CODEX HISTORY FIXTURE', exact: true });
           await cachedSession.waitFor();
           assert.equal(await reopened.getByText('加载历史会话', { exact: false }).count(), 0);
