@@ -11,7 +11,7 @@ const { LazyHistory, key, previewKey, providers, queryWithNode } = require('./la
 const { openCli } = require('./launcher')
 const { resolveDroppedDirectories, resolveDroppedReferences, validFileDropRequest } = require('./file-drop')
 const { localize } = require('./localize')
-const { configPath, publicProfile, runInstaller, saveProfile, supportsProfile } = require('./cli-setup')
+const { publicProfile, resolveConfigPath, runInstaller, saveProfile, supportsProfile } = require('./cli-setup')
 const {
   HANDOFF_TTL_MS, clearProjectHandoff, currentWorkspaceMatches, projectRoot, registeredProject,
   projectFolderUri, samePath, storeProjectHandoff, uniquePaths,
@@ -691,7 +691,7 @@ class WorkbenchHost {
       finally { this.savingCliProfile = false }
     }
     if (channel === 'aio-cli:open-config' && args.length === 1) {
-      const document = await this.vscode.workspace.openTextDocument(this.vscode.Uri.file(configPath(agent)))
+      const document = await this.vscode.workspace.openTextDocument(this.vscode.Uri.file(await resolveConfigPath(agent)))
       await this.vscode.window.showTextDocument(document, { preview: false })
       return true
     }

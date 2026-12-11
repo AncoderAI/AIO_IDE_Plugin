@@ -9,6 +9,7 @@
         configure: 'LLM 设置', save: '保存到 CLI 配置', open: '在编辑器中打开原文件',
         url: 'URL', model: 'Model ID', key: 'Key', keySaved: '已保存，留空以保留原密钥',
         saved: '已保存。请打开新的 CLI 会话。', noContent: '尚未配置 URL 和 Model ID。',
+        configFile: '用户配置文件', ompExisting: '这个配置文件已存在，尚未添加 AIO 专用模型。可打开原文件查看其他模型。',
         content: '相关配置（密钥已隐藏）', ompHint: '填写 OpenAI 兼容接口的基础地址。保存后可在 OMP 中通过 /model 选择该模型。',
         claudeHint: '填写 Anthropic 兼容服务的基础地址。通过自定义地址连接时使用 Bearer Key。',
       }
@@ -18,6 +19,7 @@
         configure: 'LLM settings', save: 'Save to CLI config', open: 'Open original file in editor',
         url: 'URL', model: 'Model ID', key: 'Key', keySaved: 'Saved. Leave blank to keep the current key.',
         saved: 'Saved. Start a new CLI session to apply it.', noContent: 'URL and Model ID have not been configured.',
+        configFile: 'User configuration file', ompExisting: 'This file exists and has no AIO-managed model. Open the original file to see other models.',
         content: 'Relevant configuration (key hidden)', ompHint: 'Enter an OpenAI-compatible base URL. Use /model in OMP to select the saved model.',
         claudeHint: 'Enter an Anthropic-compatible base URL. A custom URL uses Bearer authentication.',
       }
@@ -66,7 +68,7 @@
     const output = create('div')
     const contents = create('pre')
     documentView.className = 'aio-cli-config__preview'
-    documentView.append(filePath, open, create('p', words.content), contents)
+    documentView.append(create('p', words.configFile), filePath, open, create('p', words.content), contents)
     form.append(save)
     section.append(summary, hint, form, documentView, output)
 
@@ -82,7 +84,7 @@
       fields.key.required = !value.hasKey
       fields.key.placeholder = value.hasKey ? words.keySaved : ''
       filePath.textContent = value.path
-      contents.textContent = value.contents || words.noContent
+      contents.textContent = value.contents || (agent === 'omp' && value.exists ? words.ompExisting : words.noContent)
       open.disabled = !value.exists
       save.disabled = false
     }

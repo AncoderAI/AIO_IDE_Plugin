@@ -5,7 +5,7 @@ const test = require('node:test')
 const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
-const { configPath, publicProfile, runInstaller, saveProfile } = require('../src/cli-setup')
+const { configPath, publicProfile, resolveConfigPath, runInstaller, saveProfile } = require('../src/cli-setup')
 const { WorkbenchHost } = require('../src/workbench')
 
 async function fixture(t) {
@@ -13,6 +13,35 @@ async function fixture(t) {
   t.after(() => fs.rm(home, { recursive: true, force: true }))
   return { home, environment: {} }
 }
+
+test('configuration follows the active account, root and OMP profile', async t => {
+  const { home } = await fixture(t)
+  const customAgent = path.join(home, 'custom-agent')
+  const env = { PI_CONFIG_DIR: '.custom-omp', PI_CODING_AGENT_DIR: customAgent, PI_PROFILE: 'Legacy' }
+  assert.equal(configPath('omp', home, env), path.join(home, '.custom-omp', 'profiles', 'legacy', 'agent', 'models.yml'))
+  assert.equal(configPath('omp', home, { ...env, OMP_PROFILE: '' }), path.join(customAgent, 'models.yml'))
+  assert.equal(configPath('omp', home, { ...env, OMP_PROFILE: 'Team' }),
+    path.join(home, '.custom-omp', 'profiles', 'team', 'agent', 'models.yml'))
+  assert.equal(configPath('omp', home, { PI_CONFIG_DIR: '.custom-omp' }), path.join(home, '.custom-omp', 'agent', 'models.yml'))
+  assert.equal(configPath('claude', home, {}), path.join(home, '.claude', 'settings.json'))
+  assert.equal(configPath('claude', home, { CLAUDE_CONFIG_DIR: path.join(home, 'custom-claude') }),
+    path.join(home, 'custom-claude', 'settings.json'))
+})
+
+test('OMP loads, opens and updates an existing models.yaml in place', async t => {
+  const options = await fixture(t)
+  const yml = configPath('omp', options.home, options.environment)
+  const yaml = path.join(path.dirname(yml), 'models.yaml')
+  await fs.mkdir(path.dirname(yml), { recursive: true })
+  await fs.writeFile(yaml, '# preserve these models\nproviders: {}\n')
+  assert.equal(await resolveConfigPath('omp', options), yaml)
+  assert.equal((await publicProfile('omp', options)).path, yaml)
+  assert.equal((await saveProfile('omp', { url: 'https://example.test/v1', model: 'test/model', key: 'dummy' }, options)).path, yaml)
+  assert.match(await fs.readFile(yaml, 'utf8'), /^# preserve these models/)
+  await assert.rejects(fs.stat(yml), { code: 'ENOENT' })
+  await fs.writeFile(yml, 'providers: {}\n')
+  assert.equal(await resolveConfigPath('omp', options), yml)
+})
 
 test('Claude settings update URL, model and credential without removing other settings', async t => {
   const options = await fixture(t)

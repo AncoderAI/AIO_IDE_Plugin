@@ -185,8 +185,13 @@ async function verifyCliSetup(surface, environment) {
   await sidebar.getByText(/^(插件|Plugins)$/, { exact: true }).last().click();
   const cards = surface.locator('section[aria-labelledby="coding-cli-plugins-heading"] .runtime-card');
   await waitFor(async () => await cards.locator('[data-aio-install-cli]').count() === 3, 'three CLI install buttons');
+  if (environment.OMP_BINARY) {
+    const ompCard = cards.filter({ has: surface.getByText('OMP', { exact: true }) });
+    await waitFor(async () => await ompCard.getByText(environment.OMP_BINARY, { exact: true }).count() === 1,
+      'the installed OMP executable path');
+  }
   for (const [agent, label, target, url] of [
-    ['omp', 'OMP', path.join(environment.PI_CODING_AGENT_DIR, 'models.yml'), 'https://gateway.example/v1'],
+    ['omp', 'OMP', path.join(environment.PI_CODING_AGENT_DIR, 'models.yaml'), 'https://gateway.example/v1'],
     ['claude', 'Claude Code', path.join(environment.CLAUDE_CONFIG_DIR, 'settings.json'), 'https://gateway.example'],
   ]) {
     const form = cards.filter({ has: surface.getByText(label, { exact: true }) }).locator('.aio-cli-config');
@@ -205,7 +210,9 @@ async function verifyCliSetup(surface, environment) {
     assert.ok(data.includes(url) && data.includes('test/' + agent) && data.includes(token));
     assert.ok(data.includes('fixture-setting-preserved'));
   }
-  console.log(JSON.stringify({ cliInstallButtons: 3, nativeConfigFilesVerified: 2, keysMaskedInPreview: true }));
+  await assert.rejects(fs.stat(path.join(environment.PI_CODING_AGENT_DIR, 'models.yml')), { code: 'ENOENT' });
+  console.log(JSON.stringify({ cliInstallButtons: 3, nativeConfigFilesVerified: 2, keysMaskedInPreview: true,
+    installedOmpPathVerified: Boolean(environment.OMP_BINARY), ompYamlUpdatedInPlace: true }));
 }
 
 async function main() {
@@ -235,9 +242,10 @@ async function main() {
   };
   await Promise.all(Object.values(cliEnvironment).map(directory => fs.mkdir(directory)));
   await Promise.all([
-    fs.writeFile(path.join(cliEnvironment.PI_CODING_AGENT_DIR, 'models.yml'), '# fixture-setting-preserved\nproviders: {}\n'),
+    fs.writeFile(path.join(cliEnvironment.PI_CODING_AGENT_DIR, 'models.yaml'), '# fixture-setting-preserved\nproviders: {}\n'),
     fs.writeFile(path.join(cliEnvironment.CLAUDE_CONFIG_DIR, 'settings.json'), '{"fixture":"fixture-setting-preserved"}'),
   ]);
+  if (process.env.AIO_CHECK_OMP_BINARY) cliEnvironment.OMP_BINARY = process.env.AIO_CHECK_OMP_BINARY;
   await installVsix(code, vsix, profileArguments);
   let app;
   try {

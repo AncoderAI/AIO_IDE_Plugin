@@ -31,13 +31,28 @@ function parseProfile(value) {
 function configPath(agent, home = os.homedir(), environment = process.env) {
   if (!supportsProfile(agent)) throw new Error('Select OMP or Claude Code.')
   if (agent === 'claude') {
-    const directory = environment.CLAUDE_CONFIG_DIR
+    const directory = environment.CLAUDE_CONFIG_DIR?.trim()
     return path.join(directory && path.isAbsolute(directory) ? directory : path.join(home, '.claude'), 'settings.json')
   }
-  if (environment.PI_CODING_AGENT_DIR && path.isAbsolute(environment.PI_CODING_AGENT_DIR)) {
-    return path.join(environment.PI_CODING_AGENT_DIR, 'models.yml')
+  const root = path.join(home, environment.PI_CONFIG_DIR || '.omp')
+  const profile = (environment.OMP_PROFILE ?? environment.PI_PROFILE ?? '').trim().toLowerCase()
+  if (profile && profile !== 'default') {
+    if (!/^[a-z0-9][a-z0-9_-]*$/.test(profile)) throw new Error('The active OMP profile name is invalid.')
+    return path.join(root, 'profiles', profile, 'agent', 'models.yml')
   }
-  return path.join(home, '.omp', 'agent', 'models.yml')
+  const custom = environment.PI_CODING_AGENT_DIR?.trim()
+  return path.join(custom && path.isAbsolute(custom) ? custom : path.join(root, 'agent'), 'models.yml')
+}
+
+async function resolveConfigPath(agent, options = {}) {
+  const filename = configPath(agent, options.home, options.environment)
+  if (agent !== 'omp') return filename
+  try { await fs.stat(filename); return filename }
+  catch (error) { if (error.code !== 'ENOENT') throw error }
+  const alternate = path.join(path.dirname(filename), 'models.yaml')
+  try { await fs.stat(alternate); return alternate }
+  catch (error) { if (error.code !== 'ENOENT') throw error }
+  return filename
 }
 
 function record(value) {
@@ -131,7 +146,7 @@ async function readText(filename) {
 }
 
 async function publicProfile(agent, options = {}) {
-  const filename = configPath(agent, options.home, options.environment)
+  const filename = await resolveConfigPath(agent, options)
   const text = await readText(filename)
   let profile
   try { profile = agent === 'claude' ? readClaude(text || '') : readOmp(text || '') }
@@ -153,15 +168,15 @@ async function publicProfile(agent, options = {}) {
 }
 
 async function saveProfile(agent, input, options = {}) {
-  const filename = configPath(agent, options.home, options.environment)
+  const filename = await resolveConfigPath(agent, options)
   const target = await fs.realpath(filename).catch(error => {
     if (error.code === 'ENOENT') return filename
     throw error
   })
   const original = await readText(target)
-  // OMP accepts both extensions. Retain existing providers when switching to its preferred filename.
-  const alternate = agent === 'omp' && original === undefined ? await readText(target.replace(/\.yml$/, '.yaml')) : undefined
-  const text = original ?? alternate ?? ''
+  // Preserve legacy OMP models when neither YAML filename has been created.
+  const legacy = agent === 'omp' && original === undefined ? await readText(path.join(path.dirname(target), 'models.json')) : undefined
+  const text = original ?? legacy ?? ''
   const previous = agent === 'claude' ? readClaude(text) : readOmp(text)
   const profile = parseProfile({ url: input?.url, model: input?.model, key: input?.key || previous.key })
   const next = agent === 'claude' ? JSON.stringify(claudeSettings(text, profile), null, 2) + '\n' : updateOmp(text, profile)
@@ -203,4 +218,4 @@ async function runInstaller(agent, { exec = run, platform = process.platform, ho
   }
 }
 
-module.exports = { configPath, parseProfile, publicProfile, runInstaller, saveProfile, supportsProfile }
+module.exports = { configPath, parseProfile, publicProfile, resolveConfigPath, runInstaller, saveProfile, supportsProfile }

@@ -28106,7 +28106,7 @@ var CodingCliPluginRegistry = class {
         compatible,
         available,
         ready: installed && enabled && compatible && available,
-        ...detection?.detailed && executablePath ? { executablePath } : {},
+        ...executablePath ? { executablePath } : {},
         ...detection?.detailed && detection.version ? { executableVersion: detection.version } : {},
         ...detection?.detailed && detection.issue ? { executableIssue: detection.issue } : {},
         ...detection?.detailed && detection.source ? { executableSource: detection.source } : {}

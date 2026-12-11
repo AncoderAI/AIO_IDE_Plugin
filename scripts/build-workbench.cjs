@@ -495,6 +495,12 @@ async function buildService() {
     plugins: [{
       name: 'aio-bot-worker-codex-paste-mode',
       setup(build) {
+        build.onLoad({ filter: /cli-plugins[\\/]registry\.ts$/ }, (args) => {
+          const source = readFileSync(args.path, 'utf8')
+          const hiddenPath = '...(detection?.detailed && executablePath ? { executablePath } : {})'
+          if (!source.includes(hiddenPath)) throw new Error('Coding CLI status executable path anchor changed')
+          return { contents: source.replace(hiddenPath, '...(executablePath ? { executablePath } : {})'), loader: 'ts' }
+        })
         build.onLoad({ filter: /research[\\/]tauri-spike[\\/]workbench-service\.ts$/ }, (args) => {
           let source = readFileSync(args.path, 'utf8')
           const contextAnchor = 'async function createContext(appDataPath: string, resourceRoot: string, smoke: boolean, liveCli: boolean): Promise<ServiceContext> {'
